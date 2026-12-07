@@ -14,6 +14,8 @@
  */
 
 const FIBER_KEY_PREFIX = '__reactFiber$';
+const MAX_ROOT_DEPTH = 64;
+const MAX_FIBER_SIBLINGS = 256;
 
 /** `.return` 상향 탐색 깊이 상한. 초과 시 즉시 포기한다. */
 export const MAX_FIBER_DEPTH = 15;
@@ -129,33 +131,72 @@ export function readChatMessage(el: Element): ChatMessage | null {
   return found ?? null;
 }
 
+/** A retained DOM node can still point to a previous Fiber after its chat client is replaced. */
+function committedChatAncestors(el: Element): Record<string, unknown>[] {
+  const attached = getFiberNode(el);
+  if (!isRecord(attached)) return [];
+  const ancestors = [attached];
+  let root = attached;
+  while (isRecord(root['return'])) {
+    if (ancestors.length === MAX_ROOT_DEPTH) return [];
+    root = root['return'];
+    ancestors.push(root);
+  }
+  const state = root['stateNode'];
+  if (!isRecord(state) || !isRecord(state['current'])) return ancestors;
+  let current = state['current'];
+  if (current !== root && current !== root['alternate']) return [];
+  ancestors[ancestors.length - 1] = current;
+
+  // Walk down from the committed root. Shared children can have a return pointer to the other tree.
+  for (let i = ancestors.length - 2; i >= 0; i--) {
+    const ancestor = ancestors[i]!;
+    let child = current['child'];
+    let remaining = MAX_FIBER_SIBLINGS;
+    while (isRecord(child) && child !== ancestor && child !== ancestor['alternate'] && --remaining)
+      child = child['sibling'];
+    if (remaining === 0 || !isRecord(child)) return [];
+    current = child;
+    ancestors[i] = current;
+  }
+  return ancestors;
+}
+
 /**
  * 상위 props 에 들어 있는 채팅 클라이언트를 **읽기 전용 표면으로 감싸** 돌려준다.
  * 원본 객체를 그대로 흘리지 않는 이유는 `send`·`blindMessage` 접근 경로를 아예 만들지 않기 위해서다.
  */
 export function findChatClient(el: Element): ChatClient | null {
-  const source = findInFiberProps<Record<string, unknown>>(el, (props) => {
-    for (const value of Object.values(props)) {
-      if (!isRecord(value)) continue;
-      if (Array.isArray(value['messageList']) && typeof value['messageLimitCount'] === 'number') {
-        return value;
-      }
+  let source: Record<string, unknown> | undefined;
+  for (const fiber of committedChatAncestors(el).slice(0, MAX_FIBER_DEPTH)) {
+    const props = fiber['memoizedProps'];
+    if (!isRecord(props)) continue;
+    try {
+      source = Object.values(props).find(
+        (value): value is Record<string, unknown> =>
+          isRecord(value) &&
+          Array.isArray(value['messageList']) &&
+          typeof value['messageLimitCount'] === 'number',
+      );
+      if (source) break;
+    } catch {
+      // Ignore props that aren't readable and keep looking in the committed ancestors.
     }
-    return undefined;
-  });
-  if (!source) return null;
+  }
+  const client = source;
+  if (!client) return null;
 
   return {
     get messageList(): ChatMessage[] {
-      const list = source['messageList'];
+      const list = client['messageList'];
       return Array.isArray(list) ? (list as ChatMessage[]) : [];
     },
     get messageLimitCount(): number {
-      const value = source['messageLimitCount'];
+      const value = client['messageLimitCount'];
       return typeof value === 'number' ? value : 0;
     },
     get textLimitCount(): number {
-      const value = source['textLimitCount'];
+      const value = client['textLimitCount'];
       return typeof value === 'number' ? value : 0;
     },
   };
