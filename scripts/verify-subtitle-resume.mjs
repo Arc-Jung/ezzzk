@@ -1,4 +1,4 @@
-/** 모의 영상·채팅으로 일시정지/중단 → 재생 재개 시 오버레이 복구를 검증한다. */
+/** 모의 영상·채팅으로 재생 재개와 채팅 재연결 시 오버레이 복구를 검증한다. */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { openLiveContext, PROFILES, ROOT, seedSettings, warmUp } from './demo-context.mjs';
@@ -24,6 +24,23 @@ try {
       window.setChat=text=>{window.testClient={messageLimitCount:200,messageList:[{content:text,profile:{nickname:'viewer'}}]};
         document.querySelector('#aside-chatting>div').__reactFiber$test={memoizedProps:{client:window.testClient}}};
       window.setChat('재생 전 채팅');
+      window.reconnectChat=text=>{
+        const scroller=document.querySelector('#aside-chatting>div');
+        const previous=scroller.__reactFiber$test;
+        const next={memoizedProps:{client:{messageLimitCount:200,messageList:[{content:text}]}}};
+        const state={};
+        const oldRoot={stateNode:state,child:previous};
+        const newRoot={stateNode:state,child:next,alternate:oldRoot};
+        oldRoot.alternate=newRoot;
+        state.current=newRoot;
+        Object.assign(previous,{return:oldRoot,alternate:next});
+        Object.assign(next,{return:newRoot,alternate:previous});
+        return scroller;
+      };
+      window.addEventListener('message',(event)=>{
+        if(window.holdChatReplies&&event.data?.channel==='ezzzk:chat-source:v1'&&event.data.kind==='snapshot')
+          event.stopImmediatePropagation();
+      });
       const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
       const ctx=canvas.getContext('2d');ctx.fillStyle='#213642';ctx.fillRect(0,0,640,360);
       window.stream=canvas.captureStream(5);setInterval(()=>ctx.fillRect(0,0,1,1),200);
@@ -103,6 +120,43 @@ try {
       if (!state.sameOverlay || !state.visible || !state.playing || state.count !== 1)
         throw new Error('플레이어 교체 복구 실패: ' + JSON.stringify(state));
       report.states.push({ mode, phase: 'player-replaced', ...state });
+      await page.evaluate(() => {
+        window.reconnectedScroller = window.reconnectChat('재연결 뒤 새 채팅');
+      });
+      await page.getByText('재연결 뒤 새 채팅', { exact: true }).waitFor({ timeout: 4000 });
+      await page.evaluate(() => {
+        window.holdChatReplies = true;
+        window.oldChatScript = document.getElementById('cm-chat-source-main');
+        const row = document.createElement('div');
+        row.className = '_chatting_message_test';
+        row.textContent = '응답 대기 중 원본 채팅';
+        window.reconnectedScroller.append(row);
+      });
+      await page
+        .locator('#cm-chat-subtitle')
+        .getByText('응답 대기 중 원본 채팅')
+        .waitFor({ timeout: 8500 });
+      if (
+        !(await page.evaluate(
+          () => window.oldChatScript !== document.getElementById('cm-chat-source-main'),
+        ))
+      )
+        throw new Error('응답이 끊겼을 때 채팅 소스를 다시 요청하지 않았습니다');
+      await page.evaluate(() => {
+        window.setChat('응답 복구 뒤 새 채팅');
+        window.holdChatReplies = false;
+      });
+      await page
+        .locator('#cm-chat-subtitle')
+        .getByText('응답 복구 뒤 새 채팅')
+        .waitFor({ timeout: 4000 });
+      const retained = await page.evaluate(
+        () =>
+          window.reconnectedScroller === document.querySelector('#aside-chatting>div') &&
+          !document.querySelector('video').paused,
+      );
+      if (!retained) throw new Error('동일한 채팅 DOM과 영상 재생이 유지되지 않았습니다');
+      report.states.push({ mode, phase: 'chat-reconnected', retained });
     }
     await page.screenshot({ path: resolve(out, baseline ? 'before.png' : `after-${mode}.png`) });
     await page.close();
@@ -111,7 +165,7 @@ try {
   console.log(
     baseline
       ? 'BASELINE: 일시정지 중 제거된 채팅 DOM이 재생 후 빈 상태로 남음'
-      : 'PASS: 일반·슬롯 일시정지/중단 후 채팅 복구 및 갱신',
+      : 'PASS: 일반·슬롯 재생 재개, 채팅 재연결, 응답 중단 복구',
   );
 } finally {
   writeFileSync(

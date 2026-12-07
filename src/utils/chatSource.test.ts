@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, createElement, memo } from 'react';
+import { createRoot } from 'react-dom/client';
 vi.mock('./chatSourceMain.ts?script&module', () => ({ default: 'chatSource.js' }));
 import { watchLatestChat } from './chatSource';
 import { CHAT_SOURCE_CHANNEL, parseChatSourceReply } from './chatSourceProtocol';
@@ -110,6 +112,40 @@ describe('격리 환경의 최신 채팅 소스', () => {
       live: true,
       messages: [{ nickname: '현재', text: '접힌 뒤 새 채팅' }],
     });
+  });
+
+  it('원본 채팅 DOM이 그대로여도 재접속 뒤 React가 연결한 새 클라이언트를 읽는다', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const aside = document.createElement('aside');
+    aside.id = 'aside-chatting';
+    document.body.appendChild(aside);
+    const root = createRoot(aside);
+    const makeClient = (text: string) => ({
+      messageLimitCount: 200,
+      messageList: [{ content: text }],
+    });
+
+    const Scroller = memo(() => createElement('div', { className: '_wrapper_8lqsk_test' }));
+    function ChatList(_props: { client: ReturnType<typeof makeClient> }) {
+      return createElement(Scroller);
+    }
+    try {
+      act(() => root.render(createElement(ChatList, { client: makeClient('연결이 끊긴 목록') })));
+      const scroller = aside.firstElementChild;
+      expect(readSubtitleSnapshot().messages.at(-1)?.text).toBe('연결이 끊긴 목록');
+
+      act(() =>
+        root.render(createElement(ChatList, { client: makeClient('재접속 후 최신 채팅') })),
+      );
+      expect(aside.firstElementChild).toBe(scroller);
+      expect(readSubtitleSnapshot().messages.at(-1)?.text).toBe('재접속 후 최신 채팅');
+
+      act(() => root.render(createElement(ChatList, { client: makeClient('다시 연결된 채팅') })));
+      expect(aside.firstElementChild).toBe(scroller);
+      expect(readSubtitleSnapshot().messages.at(-1)?.text).toBe('다시 연결된 채팅');
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it('최신 이모티콘 메시지도 과거 문자열 채팅으로 되돌리지 않고 표시한다', () => {
@@ -237,6 +273,76 @@ describe('격리 환경의 최신 채팅 소스', () => {
     receive({ ...reply, messages: [] });
     expect(source.read()).toBeNull();
     expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('응답이 끊기면 캐시를 비우고 이전 응답을 무시한 채 새 요청으로 복구한다', () => {
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://test/${path}` },
+    });
+    const send = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const source = watchLatestChat(vi.fn());
+    stop = source.dispose;
+    const reply = (request: unknown, text: string) =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: window,
+          origin: location.origin,
+          data: {
+            ...(request as object),
+            kind: 'snapshot',
+            live: true,
+            messages: [{ nickname: '', text }],
+          },
+        }),
+      );
+
+    source.refresh();
+    const request = send.mock.lastCall?.[0];
+    reply(request, '끊기기 전 채팅');
+    const script = document.getElementById('cm-chat-source-main');
+    clock.mockReturnValue(2000);
+    source.refresh();
+    clock.mockReturnValue(7100);
+    source.refresh();
+
+    expect(source.read()).toBeNull();
+    expect(document.getElementById('cm-chat-source-main')).not.toBe(script);
+    reply(request, '뒤늦게 도착한 예전 채팅');
+    expect(source.read()).toBeNull();
+    reply(send.mock.lastCall?.[0], '복구 후 채팅');
+    expect(source.read()?.at(-1)?.text).toBe('복구 후 채팅');
+  });
+
+  it('같은 목록이 반복 응답되면 조용한 채팅을 응답 끊김으로 보지 않는다', () => {
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://test/${path}` },
+    });
+    const send = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    const clock = vi.spyOn(performance, 'now');
+    const onChange = vi.fn();
+    const source = watchLatestChat(onChange);
+    stop = source.dispose;
+    const script = document.getElementById('cm-chat-source-main');
+    for (let time = 1000; time <= 10000; time += 1000) {
+      clock.mockReturnValue(time);
+      source.refresh();
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: window,
+          origin: location.origin,
+          data: {
+            ...send.mock.lastCall?.[0],
+            kind: 'snapshot',
+            live: true,
+            messages: [{ nickname: '', text: '마지막 채팅' }],
+          },
+        }),
+      );
+    }
+    expect(source.read()?.at(-1)?.text).toBe('마지막 채팅');
+    expect(document.getElementById('cm-chat-source-main')).toBe(script);
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it('소스 모듈 로드가 실패하면 다음 갱신에서 재시도한다', () => {
