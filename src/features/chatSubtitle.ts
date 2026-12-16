@@ -2,8 +2,14 @@
 import { ID, PLAYER } from '../constants/class';
 import { subtitleBackground, subtitleSettings } from './chatSubtitleSettings';
 import { subtitlePlacement } from './chatSubtitleLayout';
+import { watchSubtitleFeedHealth } from './chatSubtitleHealth';
 import { removeStyle, upsertStyle } from '../utils/dom';
-import { readSubtitleMessages } from '../utils/chatMessages';
+import {
+  findSubtitleChatScroller,
+  readSubtitleDomMessages,
+  readSubtitleMessages,
+  type SubtitleMessage,
+} from '../utils/chatMessages';
 import { watchLatestChat } from '../utils/chatSource';
 import { emoticonUrl, nicknameColor } from '../utils/chatPresentation';
 import type { Feature } from './types';
@@ -16,6 +22,7 @@ import {
 
 export const CHAT_SUBTITLE_ID = 'cm-chat-subtitle';
 const STYLE_ID = `${CHAT_SUBTITLE_ID}-style`;
+const HEALTH_CHECK_MS = 1000;
 export const CHAT_SUBTITLE_CSS = `
 #${CHAT_SUBTITLE_ID} {
   position: absolute; z-index: 25; box-sizing: border-box;
@@ -42,6 +49,12 @@ export const CHAT_SUBTITLE_CSS = `
   object-fit: contain; vertical-align: -0.25em;
 }
 `;
+
+function renderedMessageText(row: Element): string {
+  return Array.from(row.childNodes, (node) =>
+    node instanceof HTMLImageElement ? node.alt : (node.textContent ?? ''),
+  ).join('');
+}
 
 export const chatSubtitleFeature: Feature = {
   id: 'chatSubtitle',
@@ -86,9 +99,21 @@ export const chatSubtitleFeature: Feature = {
     overlay.style.backgroundColor = subtitleBackground(settings);
     let mounted: HTMLElement | null = null;
     let observedAside: Element | null = null;
+    let nativeScroller: HTMLElement | null = null;
+    let nativeMessages: SubtitleMessage[] | null = null;
+    let nativeChatDirty = true;
     let previous = '';
+    let renderedText: string[] = [];
     let resize: ResizeObserver | undefined;
     const source = watchLatestChat(() => sync());
+    const health = watchSubtitleFeedHealth();
+    const resetFeed = () => {
+      source.reset();
+      health.reset();
+      nativeScroller = null;
+      nativeMessages = null;
+      nativeChatDirty = true;
+    };
     const sync = () => {
       const player = document.querySelector<HTMLElement>(`${ID.livePlayerLayout} ${PLAYER.rootPc}`);
       if (!player) {
@@ -97,12 +122,12 @@ export const chatSubtitleFeature: Feature = {
         mounted = null;
         mutation.disconnect();
         observedAside = null;
-        source.reset();
+        resetFeed();
         overlay.remove();
         return;
       }
       if (player !== mounted) {
-        source.reset();
+        resetFeed();
         resize?.disconnect();
         playerMutation.disconnect();
         mounted = player;
@@ -115,15 +140,16 @@ export const chatSubtitleFeature: Feature = {
       if (overlay.parentElement !== player) player.appendChild(overlay);
       if (lines.parentElement !== overlay || composeRow.parentElement !== overlay)
         overlay.replaceChildren(lines, composeRow);
+      if (compose.parentElement !== composeRow) composeRow.appendChild(compose);
       const aside = document.querySelector(ID.asideChatting);
       if (aside !== observedAside) {
-        source.reset();
+        resetFeed();
         mutation.disconnect();
         observedAside = aside;
         if (aside) mutation.observe(aside, { childList: true, subtree: true, characterData: true });
       }
       source.refresh();
-      const messages = source.read() ?? readSubtitleMessages();
+      const messages = health.read() ?? source.read() ?? readSubtitleMessages();
       const rect = player.getBoundingClientRect();
       const video = player.querySelector('video');
       const aspect =
@@ -206,12 +232,55 @@ export const chatSubtitleFeature: Feature = {
             return row;
           }),
         );
+        renderedText = Array.from(lines.children, renderedMessageText);
       }
       lines.scrollTop = lines.scrollHeight;
+    };
+    const checkHealth = () => {
+      if (!document.hidden && !overlay.hidden) {
+        const scroller = observedAside && findSubtitleChatScroller(observedAside);
+        if (scroller !== nativeScroller) {
+          nativeScroller = scroller;
+          nativeChatDirty = true;
+          nativeMessages = null;
+          health.check(source.read(), null);
+        }
+        // 과거 채팅을 읽느라 위로 스크롤한 상태에서는 최신 목록의 기준으로 쓰지 않는다.
+        const atBottom =
+          scroller &&
+          scroller.clientHeight > 0 &&
+          scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24;
+        if (!atBottom) {
+          nativeMessages = null;
+          nativeChatDirty = true;
+        } else if (nativeChatDirty) {
+          nativeMessages = readSubtitleDomMessages(scroller);
+          nativeChatDirty = false;
+        }
+        health.check(source.read(), nativeMessages);
+        upsertStyle(STYLE_ID, CHAT_SUBTITLE_CSS);
+        for (const element of [overlay, lines, composeRow]) {
+          if (element.style.display === 'none') element.style.removeProperty('display');
+          if (element.style.visibility === 'hidden') element.style.removeProperty('visibility');
+        }
+        if (
+          Array.from(lines.children).some(
+            (row, i) =>
+              !row.classList.contains('cm-subtitle-message') ||
+              row.hasAttribute('hidden') ||
+              (row instanceof HTMLElement && row.style.display === 'none') ||
+              renderedMessageText(row) !== renderedText[i],
+          )
+        ) {
+          previous = '';
+        }
+      }
+      sync();
     };
     // DOM 갱신을 제한하고, 채팅이 몰릴 때도 주기적으로 동기화한다.
     let pending: ReturnType<typeof setTimeout> | undefined;
     const mutation = new MutationObserver(() => {
+      nativeChatDirty = true;
       if (pending !== undefined) return;
       pending = setTimeout(() => {
         pending = undefined;
@@ -232,8 +301,9 @@ export const chatSubtitleFeature: Feature = {
     };
     const resumeEvents = ['play', 'playing', 'loadedmetadata', 'canplay'] as const;
     for (const type of resumeEvents) document.addEventListener(type, onPlaybackResume, true);
-    const timer = setInterval(sync, 1000);
+    const timer = setInterval(checkHealth, HEALTH_CHECK_MS);
     document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('visibilitychange', checkHealth);
     sync();
     return () => {
       source.dispose();
@@ -243,6 +313,7 @@ export const chatSubtitleFeature: Feature = {
       playerMutation.disconnect();
       resize?.disconnect();
       document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('visibilitychange', checkHealth);
       for (const type of resumeEvents) document.removeEventListener(type, onPlaybackResume, true);
       overlay.remove();
       removeStyle(STYLE_ID);
