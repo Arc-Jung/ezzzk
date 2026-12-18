@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SubtitleMessage } from '../utils/chatMessages';
+const { readBridge } = vi.hoisted(() => ({
+  readBridge: vi.fn<() => SubtitleMessage[] | null>(() => null),
+}));
 vi.mock('../utils/chatSource', () => ({
-  watchLatestChat: () => ({ read: () => null, reset() {}, refresh() {}, dispose() {} }),
+  watchLatestChat: () => ({ read: readBridge, reset() {}, refresh() {}, dispose() {} }),
 }));
 
 import { mergeSettings } from '../storage';
@@ -12,6 +16,7 @@ import { readSubtitleMessages } from '../utils/chatMessages';
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  readBridge.mockReset().mockReturnValue(null);
   document.body.replaceChildren();
 });
 
@@ -106,6 +111,82 @@ describe('채팅 수집과 표시 생명주기', () => {
     expect(overlay.textContent).toContain('재생 재개 후 새 채팅');
     stop?.();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('정체된 목록 대신 최신 원본 채팅을 표시하고 목록이 다시 움직이면 복귀한다', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    chatFixture();
+    const aside = document.querySelector('aside')!;
+    aside.innerHTML =
+      '<div class="_wrapper_new"><div class="_chatting_message_test">마지막 채팅</div><span class="_list_bottom_new"></span></div>';
+    const scroller = aside.firstElementChild as HTMLElement;
+    let scrollTop = 200;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 300 },
+      scrollTop: { get: () => scrollTop },
+    });
+    readBridge.mockReturnValue([{ nickname: '', text: '마지막 채팅' }]);
+    const stop = chatSubtitleFeature.start({
+      settings: mergeSettings({ chatSubtitle: { enabled: true } }),
+      device: decideDevice('auto'),
+      page: { type: 'live', channelId: 'a'.repeat(32), videoNo: null, isSlotFrame: true },
+    });
+    const overlay = document.getElementById(CHAT_SUBTITLE_ID)!;
+    const row = scroller.firstElementChild!;
+    const visibleRow = overlay.querySelector('.cm-subtitle-message');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(overlay.querySelector('.cm-subtitle-message')).toBe(visibleRow);
+
+    scrollTop = 0;
+    row.textContent = '스크롤한 과거 채팅';
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(overlay.textContent).toBe('마지막 채팅');
+
+    scrollTop = 200;
+    row.textContent = '마지막 채팅';
+    await vi.advanceTimersByTimeAsync(1000);
+    row.textContent = '원본에 도착한 새 채팅';
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(overlay.textContent).toBe('마지막 채팅');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(overlay.textContent).toBe('원본에 도착한 새 채팅');
+
+    row.textContent = '그다음 원본 채팅';
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(overlay.textContent).toBe('그다음 원본 채팅');
+    readBridge.mockReturnValue([{ nickname: '', text: '복구한 채팅 목록' }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(overlay.textContent).toBe('복구한 채팅 목록');
+    stop?.();
+  });
+
+  it('새 채팅이나 재생 이벤트 없이 표시 내용과 스타일을 복구한다', () => {
+    vi.useFakeTimers();
+    chatFixture();
+    const stop = chatSubtitleFeature.start({
+      settings: mergeSettings({ chatSubtitle: { enabled: true } }),
+      device: decideDevice('auto'),
+      page: { type: 'live', channelId: 'a'.repeat(32), videoNo: null, isSlotFrame: false },
+    });
+    const overlay = document.getElementById(CHAT_SUBTITLE_ID)!;
+    const lines = overlay.querySelector<HTMLElement>('.cm-subtitle-lines')!;
+    const originalText = lines.textContent;
+    const button = overlay.querySelector('button')!;
+    lines.firstElementChild!.textContent = '잘못 표시된 내용';
+    lines.style.display = 'none';
+    button.remove();
+    document.getElementById(`${CHAT_SUBTITLE_ID}-style`)!.textContent = '';
+    vi.advanceTimersByTime(1000);
+    expect(lines.textContent).toBe(originalText);
+    expect(lines.style.display).toBe('');
+    expect(document.getElementById(`${CHAT_SUBTITLE_ID}-style`)?.textContent).toContain(
+      '.cm-subtitle-message',
+    );
+    expect(overlay.querySelector('button')).toBe(button);
+    stop?.();
   });
 
   it('송출 중단으로 플레이어가 사라졌다가 새 video로 돌아오면 즉시 다시 붙는다', () => {

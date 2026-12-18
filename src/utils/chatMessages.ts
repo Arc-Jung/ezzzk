@@ -10,6 +10,14 @@ export type SubtitleMessage = {
   nicknameColor?: string;
 };
 
+/** CSS 모듈 해시가 바뀌어도 목록 끝 표시가 남는 채팅 스크롤러를 찾는다. */
+export function findSubtitleChatScroller(root: ParentNode): HTMLElement | null {
+  const listEnd = root.querySelector(
+    '#aside-chatting [class*="_wrapper_"] > [class*="_list_bottom_"]',
+  );
+  return listEnd?.parentElement ?? root.querySelector<HTMLElement>(CHZZK.chatScroller);
+}
+
 /** React 노드·문자열에서 원본 순서대로 텍스트와 이모티콘만 읽는다. */
 function contentParts(value: unknown): SubtitlePart[] {
   const parts: SubtitlePart[] = [];
@@ -63,17 +71,14 @@ export function readSubtitleSnapshot(root: ParentNode = document): {
   live: boolean;
   messages: SubtitleMessage[];
 } {
-  const nodes = [...root.querySelectorAll(CHZZK.chatMessage)];
-  const anchor = nodes.at(-1);
-  // 접힌 채팅은 행이 없어도 스크롤러와 목록 끝 표시가 남는다. CSS 모듈 해시가
-  // 바뀌어도 목록 끝 표시의 부모에서 클라이언트를 찾고, 이전 구조도 지원한다.
-  const listEnd = root.querySelector(
-    '#aside-chatting [class*="_wrapper_"] > [class*="_list_bottom_"]',
-  );
+  const nodes = root.querySelectorAll(CHZZK.chatMessage);
+  const anchor = nodes[nodes.length - 1];
+  // 접힌 채팅은 행이 없어도 스크롤러와 목록 끝 표시가 남는다.
+  const currentScroller = findSubtitleChatScroller(root);
   const scroller = root.querySelector(CHZZK.chatScroller);
   const client =
-    (listEnd?.parentElement && findChatClient(listEnd.parentElement)) ||
-    (scroller && findChatClient(scroller)) ||
+    (currentScroller && findChatClient(currentScroller)) ||
+    (scroller && scroller !== currentScroller && findChatClient(scroller)) ||
     (anchor && findChatClient(anchor));
   const history = client?.messageList;
   if (history !== undefined) {
@@ -91,12 +96,21 @@ export function readSubtitleSnapshot(root: ParentNode = document): {
     });
     return { live: true, messages };
   }
+  return { live: false, messages: domSubtitleMessages(nodes, true) };
+}
+
+/** React 목록의 정체 여부를 확인할 때는 원본 화면에 실제로 그려진 행만 읽는다. */
+export function readSubtitleDomMessages(root: ParentNode): SubtitleMessage[] {
+  return domSubtitleMessages(root.querySelectorAll(CHZZK.chatMessage), false);
+}
+
+function domSubtitleMessages(nodes: NodeListOf<Element>, useReact: boolean): SubtitleMessage[] {
   // 가상 목록은 DOM 순서와 표시 순서가 다를 수 있다. 화면 아래쪽의 최신 메시지를 읽는다.
-  const ordered = nodes
+  const ordered = Array.from(nodes)
     .map((node) => ({ node, top: node.getBoundingClientRect().top }))
     .sort((a, b) => a.top - b.top);
-  const messages = ordered.slice(-6).flatMap(({ node }) => {
-    const message = readChatMessage(node);
+  return ordered.slice(-6).flatMap(({ node }) => {
+    const message = useReact ? readChatMessage(node) : null;
     const author = node.querySelector('[class*="_nickname_"]');
     const nickname = message?.profile?.nickname ?? normalizeText(author?.textContent);
     const dark = document.documentElement.classList.contains('theme_dark');
@@ -130,7 +144,6 @@ export function readSubtitleSnapshot(root: ParentNode = document): {
     const result = subtitleMessage(nickname, rawParts, color);
     return result ? [result] : [];
   });
-  return { live: false, messages };
 }
 
 export function readSubtitleMessages(root: ParentNode = document): SubtitleMessage[] {

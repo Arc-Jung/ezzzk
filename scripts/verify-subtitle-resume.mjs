@@ -1,4 +1,4 @@
-/** 모의 영상·채팅으로 재생 재개와 채팅 재연결 시 오버레이 복구를 검증한다. */
+/** 모의 영상·채팅으로 재생 재개, 목록 정체, 화면 훼손 시 오버레이 복구를 검증한다. */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { openLiveContext, PROFILES, ROOT, seedSettings, warmUp } from './demo-context.mjs';
@@ -21,6 +21,12 @@ try {
       </style></head><body><div id="root"><div id="live_player_layout"><div class="pzp-pc"><video muted playsinline></video></div></div>
       <aside id="aside-chatting"><div class="_wrapper_8lqsk_test"></div></aside></div>
       <script>
+      window.setNativeChat=text=>{
+        const scroller=document.querySelector('#aside-chatting>div');
+        let row=scroller.firstElementChild;
+        if(!row){row=document.createElement('div');row.className='_chatting_message_test';scroller.append(row);}
+        row.textContent=text;
+      };
       window.setChat=text=>{window.testClient={messageLimitCount:200,messageList:[{content:text,profile:{nickname:'viewer'}}]};
         document.querySelector('#aside-chatting>div').__reactFiber$test={memoizedProps:{client:window.testClient}}};
       window.setChat('재생 전 채팅');
@@ -96,6 +102,17 @@ try {
           .querySelector('.cm-subtitle-message')
           ?.textContent.includes('일시정지 복구 후 새 채팅'),
       );
+      await page.evaluate(() => {
+        const lines = document.querySelector('.cm-subtitle-lines');
+        lines.firstElementChild.textContent = '잘못된 오버레이 내용';
+        lines.style.display = 'none';
+        document.getElementById('cm-chat-subtitle-style').remove();
+      });
+      await page
+        .locator('#cm-chat-subtitle')
+        .getByText('일시정지 복구 후 새 채팅')
+        .waitFor({ timeout: 2500 });
+      report.states.push({ mode, phase: 'display-repaired' });
       await page.evaluate(() => document.querySelector('.pzp-pc').remove());
       await page.waitForFunction(() => !document.querySelector('#cm-chat-subtitle'));
       await page.evaluate(() => {
@@ -122,26 +139,31 @@ try {
       report.states.push({ mode, phase: 'player-replaced', ...state });
       await page.evaluate(() => {
         window.reconnectedScroller = window.reconnectChat('재연결 뒤 새 채팅');
+        window.setNativeChat('재연결 뒤 새 채팅');
       });
-      await page.getByText('재연결 뒤 새 채팅', { exact: true }).waitFor({ timeout: 4000 });
+      const overlay = page.locator('#cm-chat-subtitle');
+      await overlay.getByText('재연결 뒤 새 채팅', { exact: true }).waitFor({ timeout: 4000 });
+      await page.waitForTimeout(1200);
+      await page.evaluate(() =>
+        window.setNativeChat('응답은 정상이나 목록이 정체된 동안의 새 채팅'),
+      );
+      await overlay
+        .getByText('응답은 정상이나 목록이 정체된 동안의 새 채팅')
+        .waitFor({ timeout: 6500 });
+      await page.evaluate(() => window.setChat('채팅 목록 정체 복구'));
+      await overlay.getByText('채팅 목록 정체 복구').waitFor({ timeout: 3500 });
+      report.states.push({ mode, phase: 'stale-list-recovered' });
       await page.evaluate(() => {
         window.holdChatReplies = true;
         window.oldChatScript = document.getElementById('cm-chat-source-main');
-        const row = document.createElement('div');
-        row.className = '_chatting_message_test';
-        row.textContent = '응답 대기 중 원본 채팅';
-        window.reconnectedScroller.append(row);
+        window.setNativeChat('응답 대기 중 원본 채팅');
       });
-      await page
-        .locator('#cm-chat-subtitle')
-        .getByText('응답 대기 중 원본 채팅')
-        .waitFor({ timeout: 8500 });
-      if (
-        !(await page.evaluate(
-          () => window.oldChatScript !== document.getElementById('cm-chat-source-main'),
-        ))
-      )
-        throw new Error('응답이 끊겼을 때 채팅 소스를 다시 요청하지 않았습니다');
+      await overlay.getByText('응답 대기 중 원본 채팅').waitFor({ timeout: 8500 });
+      await page.waitForFunction(
+        () => window.oldChatScript !== document.getElementById('cm-chat-source-main'),
+        null,
+        { timeout: 8500 },
+      );
       await page.evaluate(() => {
         window.setChat('응답 복구 뒤 새 채팅');
         window.holdChatReplies = false;
@@ -165,7 +187,7 @@ try {
   console.log(
     baseline
       ? 'BASELINE: 일시정지 중 제거된 채팅 DOM이 재생 후 빈 상태로 남음'
-      : 'PASS: 일반·슬롯 재생 재개, 채팅 재연결, 응답 중단 복구',
+      : 'PASS: 일반·슬롯 재생 재개, 표시 훼손, 채팅 재연결, 목록 정체 및 응답 중단 복구',
   );
 } finally {
   writeFileSync(
