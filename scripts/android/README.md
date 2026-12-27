@@ -6,7 +6,7 @@ Chromium Android의 독립 앱 `io.github.arcjung.ezzzk.preview`에 이지직 MV
 
 ## Titanium 기반 빌드
 
-Windows에서 이어서 작업할 때는 [빌드 및 테스트 인계 문서](HANDOFF.md)를 참고한다.
+현재 빌드 상태와 맥 재개 방법은 [작업 인계 문서](HANDOFF.md)에 있다.
 
 Titanium `v159.0.8154.112`의 공개 소스를 기준으로 ARM64 APK 한 개를 빌드한다. 이지직 확장은 브라우저의 내장 확장으로 설치된다. [Titanium 소스와 빌드 문서](https://github.com/jqssun/android-titanium-browser/tree/v159.0.8154.112)
 
@@ -20,6 +20,27 @@ bash scripts/android/build-titanium.sh /path/to/ezzzk-titanium-build
 ```
 
 APK는 작업 폴더 아래 `chromium/src/out/Ezzzk/apks/ChromePublic.apk`에 생성된다. 메모리가 부족한 환경에서는 `EZZZK_ANDROID_JOBS=2`로 컴파일 작업 수를 줄일 수 있다. 같은 작업 폴더에서 명령을 다시 실행하면 기존 빌드 결과를 재사용한다.
+
+### Windows에서 빌드
+
+x86-64 Windows에서는 WSL 2 Ubuntu를 사용한다. `uname -m`으로 `x86_64`를 확인하고, 저장소와 빌드 폴더를 WSL의 Linux 파일시스템에 둔다. Node.js 24.22.2 이상인 24.x, Yarn 1.22.22, `depot_tools`와 Chromium Android 빌드 의존성을 준비한다. [Microsoft WSL 파일시스템 안내](https://learn.microsoft.com/en-us/windows/wsl/filesystems), [Chromium Android 빌드 환경](https://chromium.googlesource.com/chromium/src/+/159.0.8154.112/docs/android_build_instructions.md)
+
+```bash
+mkdir -p ~/dev
+cd ~/dev
+git clone --branch feat/android-chromium-apk https://github.com/Arc-Jung/ezzzk.git
+cd ezzzk
+yarn install --frozen-lockfile
+yarn build
+yarn playwright install --with-deps chromium
+
+set -o pipefail
+EZZZK_ANDROID_JOBS=4 GOMEMLIMIT=4800MiB \
+  bash scripts/android/build-titanium.sh "$HOME/dev/ezzzk-titanium-build" \
+  2>&1 | tee "$HOME/dev/ezzzk-titanium-build.log"
+```
+
+메모리 부족으로 종료되면 `EZZZK_ANDROID_JOBS=2 GOMEMLIMIT=2800MiB`로 낮추고 같은 작업 폴더에서 재개한다. 패치 적용 중 실패하면 Chromium 체크아웃에서 `git am --show-current-patch=diff`로 확인한다. Windows에서 ARM64 AVD를 실행하기 어려우면 완성 APK를 두 ARM64 AVD가 준비된 맥으로 복사해 테스트한다. [Android Emulator 가속 안내](https://developer.android.com/studio/run/emulator-acceleration)
 
 ## Chromium 기준 빌드
 
