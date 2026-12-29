@@ -31,7 +31,7 @@ const iconResources = titanium ? 'res_titanium_base' : 'res_chromium_base';
 const changes = new Map();
 async function replace(file, before, after) {
   const text = changes.get(file) ?? (await readFile(join(checkout, file), 'utf8'));
-  if (after && text.includes(after)) return;
+  if (text.includes(after)) return;
   if (text.split(before).length !== 2) throw new Error(`Chromium source changed: ${file}`);
   changes.set(file, text.replace(before, after));
 }
