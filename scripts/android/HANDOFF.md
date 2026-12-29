@@ -9,8 +9,8 @@
 - **검증 완료** · ARM64 APK 빌드·서명, 두 Pixel AVD의 720p 30분 재생, Fold AVD의 1080p 10분 재생을 확인했다.
 - **홈 화면 변경** · 준비 스크립트가 Chromium 홈페이지 설정, `/lives` 첫 시작 주소, 전화·태블릿 툴바 EZ 아이콘을 갱신한다. 홈페이지는 탭 복원 여부와 관계없이 앱 시작 때 고정한다. 스크립트 반복 적용은 확인했지만 새 APK 빌드·기기 동작 검증은 남았다.
 - **재생 결과** · 1080p는 1920×1080을 유지했다. 안정적인 렌더 설정에서 프레임 드롭 1.86%, 채팅 갱신 50회, 중단·재생 오류 0회였다.
-- **PR #95 열림** · 빌드 수정, 모바일 CHZZK 처리, 재생 검증 개선과 스크린샷 3장을 최신 `main` 기준으로 제출했다.
-- **2026-12-30 08:43 KST** · 최신 홈페이지·EZ 아이콘 변경은 CI를 통과했다. Mac에서 직접 APK 빌드는 Chromium의 Android 호스트 제한으로 불가하다. Podman 6.2.1 ARM64 VM은 Linux 부팅 중 `ignition-ostree-mount-var.service` 실패로 emergency mode에 들어가 SSH/API 연결이 안 된다. APK 빌드와 새 기기 캡처는 아직 시작하지 않았다. VM 문제를 해결한 뒤 ARM64 Chromium 빌드를 재개한다.
+- **PR #95 머지됨** · 빌드 수정, 모바일 CHZZK 처리, 재생 검증 개선과 스크린샷 3장을 최신 `main` 기준으로 제출했다.
+- **2026-12-30 08:55 KST** · 최신 홈페이지·EZ 아이콘 변경은 CI를 통과했다. Mac에서 직접 APK 빌드는 Chromium의 Android 호스트 제한으로 불가하다. Podman 6.2.1 ARM64 VM은 부팅 중 루트 UUID 장치가 준비되지 않아 파일시스템 검사와 루트 마운트가 실패한다. 수동 재시도에서는 udev 소켓도 준비되지 않아 emergency mode에 머문다. `xfs_repair -n`은 수정을 수행하지 않았다. APK 빌드와 새 기기 캡처는 아직 시작하지 않았다. VM 문제를 해결한 뒤 ARM64 Chromium 빌드를 재개한다.
 
 - **2026-12-28 07:40 KST** · APK 컴파일이 Android lint에서 중단됐다. Titanium의 비밀번호 점검 진입점이 서로 다른 출처 값 유형을 넘긴 문제를 확인해 설정 출처로 수정했다. 수정 후 lint에서 오류가 사라졌고 기존 경고로 빌드가 중단돼 시험 빌드에 `treat_warnings_as_errors = false`를 설정했다. lint는 계속 실행한다. APK와 기기 테스트는 미완료다.
 
@@ -98,7 +98,7 @@ podman info
 podman machine ssh podman-machine-default -- 'uname -m; df -h /Volumes/EzzzkChromiumBuild'
 ```
 
-현재 VM은 `ignition-ostree-mount-var.service` 오류로 emergency mode에 진입한다. 원인을 확인하고 Podman SSH/API 및 외부 볼륨 마운트를 검증한 뒤 같은 소스 폴더에서 빌드한다. ARM64 host Chromium toolchain도 필요하므로 Mac용 toolchain만 있는 상태로 빌드를 시작하지 않는다.
+현재 VM은 루트 UUID 장치 미준비와 initramfs의 udev 소켓 부재로 emergency mode에 머문다. Podman SSH/API와 외부 볼륨 마운트를 정상화한 뒤 같은 소스 폴더에서 빌드한다. ARM64 host Chromium toolchain도 필요하므로 Mac용 toolchain만 있는 상태로 빌드를 시작하지 않는다.
 
 Windows로 옮길 경우 브랜치를 x86-64 WSL 2의 Linux 파일시스템에 체크아웃하고 [빌드 절차](README.md#windows에서-빌드)를 따른다. 맥 중간 출력은 로컬에 있어 Windows에서는 새로 빌드한다.
 
