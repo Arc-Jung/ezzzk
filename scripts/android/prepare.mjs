@@ -174,6 +174,16 @@ await replace(
         if (ChromeFeatureList.isEnabled(ChromeFeatureList.GLIC_BACKGROUND_ACTUATION)) {
 `,
 );
+await replace(
+  activity,
+  `        HomepageManager homepageManager = HomepageManager.getInstance();
+        if (!incognito) {
+            homepageManager.setHomepageSelection(false, false, new GURL("${homepageUrl}"));
+        }
+        GURL homepageGurl = homepageManager.getHomepageGurlForZeroTabs(incognito);
+`,
+  '        GURL homepageGurl = HomepageManager.getInstance().getHomepageGurlForZeroTabs(incognito);\n',
+);
 await replaceSection(
   activity,
   '        // Migrate legacy NTP URLs (chrome://newtab) to the newer format\n',
