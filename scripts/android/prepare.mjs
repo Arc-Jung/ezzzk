@@ -34,6 +34,16 @@ async function replace(file, before, after) {
   if (text.split(before).length !== 2) throw new Error(`Chromium source changed: ${file}`);
   changes.set(file, text.replace(before, after));
 }
+async function replaceSection(file, start, end, replacement) {
+  const text = changes.get(file) ?? (await readFile(join(checkout, file), 'utf8'));
+  const startIndex = text.indexOf(start);
+  const endIndex = text.indexOf(end, startIndex + start.length);
+  if (startIndex < 0 || endIndex < 0 || text.indexOf(start, startIndex + 1) >= 0) {
+    throw new Error(`Chromium source changed: ${file}`);
+  }
+  if (text.slice(startIndex, endIndex) === replacement) return;
+  changes.set(file, text.slice(0, startIndex) + replacement + text.slice(endIndex));
+}
 
 const dist = join(root, 'dist');
 const manifest = JSON.parse(await readFile(join(dist, 'manifest.json'), 'utf8'));
@@ -57,7 +67,7 @@ if (
 }
 manifest.key = publicKey;
 manifest.content_scripts.push({
-  matches: ['https://chzzk.naver.com/*'],
+  matches: ['https://chzzk.naver.com/*', 'https://m.chzzk.naver.com/*'],
   js: ['chzzk-start.js'],
   run_at: 'document_idle',
 });
@@ -127,22 +137,43 @@ for (const [anchor, addition] of [
 }
 await replace(
   activity,
-  '            url = urlConstantResolver.getNtpUrl();\n',
-  `            if (incognito) {
-                url = urlConstantResolver.getNtpUrl();
-            } else {
-                SharedPreferences ezzzkPrefs = getSharedPreferences("ezzzk", Context.MODE_PRIVATE);
-                if (!ezzzkPrefs.getBoolean("desktop_site_seeded", false)) {
-                    for (String host : new String[] {"chzzk.naver.com", "m.chzzk.naver.com"}) {
+  '        UrlConstantResolver urlConstantResolver = UrlConstantResolverFactory.getForProfile(profile);\n',
+  `        UrlConstantResolver urlConstantResolver = UrlConstantResolverFactory.getForProfile(profile);
+        if (!incognito) {
+            SharedPreferences ezzzkPrefs = getSharedPreferences("ezzzk", Context.MODE_PRIVATE);
+            SharedPreferences.Editor seedEditor = ezzzkPrefs.edit();
+            for (String host : new String[] {"chzzk.naver.com", "m.chzzk.naver.com"}) {
+                String seededKey = "desktop_site_seeded_" + host;
+                if (!ezzzkPrefs.getBoolean(seededKey, false)) {
+                    boolean alreadySeededLegacyHost =
+                            host.equals("chzzk.naver.com")
+                                    && ezzzkPrefs.getBoolean("desktop_site_seeded", false);
+                    if (!alreadySeededLegacyHost) {
                         GURL chzzk = new GURL("https://" + host + "/");
                         WebsitePreferenceBridge.setContentSettingDefaultScope(
                                 profile, ContentSettingsType.REQUEST_DESKTOP_SITE,
                                 chzzk, chzzk, ContentSetting.ALLOW);
                     }
-                    ezzzkPrefs.edit().putBoolean("desktop_site_seeded", true).apply();
+                    seedEditor.putBoolean(seededKey, true);
                 }
-                url = "https://chzzk.naver.com/?ezzzk-start=1";
             }
+            seedEditor.putBoolean("desktop_site_seeded", true).apply();
+        }
+`,
+);
+await replaceSection(
+  activity,
+  '        // Migrate legacy NTP URLs (chrome://newtab) to the newer format\n',
+  '        getTabCreator(incognito).launchUrl(url, TabLaunchType.FROM_STARTUP);\n',
+  `        // Migrate legacy NTP URLs (chrome://newtab) to the newer format
+        // (chrome-native://newtab).
+        if (homepageGurl.isEmpty() || UrlUtilities.isNtpUrl(homepageGurl)) {
+            url = incognito
+                    ? urlConstantResolver.getNtpUrl()
+                    : "https://chzzk.naver.com/?ezzzk-start=1";
+        } else {
+            url = homepageGurl.getSpec();
+        }
 `,
 );
 await replace(

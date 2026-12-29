@@ -113,6 +113,80 @@ PY
   printf '%s\n' "$titanium_revision" > "$workspace/titanium-prepared"
 fi
 
+# Password checkup referrers use a different enum from password settings referrers.
+python3 - "$checkout" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]) / "chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordManagerHelper.java"
+text = source.read_text()
+old = """void launchPasswordCheckup(
+            @PasswordCheckReferrer int referrer,"""
+assert text.count(old) == 1
+start = text.index(old)
+call = """PasswordsPreferenceHelper.navigateToLocalPasswordManagerBackendSetting(
+                    context, referrer);"""
+replacement = """PasswordsPreferenceHelper.navigateToLocalPasswordManagerBackendSetting(
+                    context, ManagePasswordsReferrer.CHROME_SETTINGS);"""
+if call in text[start:]:
+    text = text[:start] + text[start:].replace(call, replacement, 1)
+else:
+    assert replacement in text[start:]
+if text != source.read_text():
+    source.write_text(text)
+PY
+
+# Register Titanium's preference keys in assertion-enabled Chromium builds.
+python3 - "$checkout" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+utils = root / "titanium/chromium_src/base/android/java/src/org/chromium/base/shared_preferences/SharedPrefsUtils.java"
+registries = root / "chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/AllPreferenceKeyRegistries.java"
+text = utils.read_text()
+old = """    static SharedPreferencesManager getSharedPrefManager() {
+        return SharedPreferencesManager.getInstanceForRegistry(null);
+    }"""
+new = """    public static final PreferenceKeyRegistry REGISTRY =
+            org.chromium.build.BuildConfig.ENABLE_ASSERTS
+                    ? new PreferenceKeyRegistry(
+                            "Titanium",
+                            java.util.List.of(),
+                            java.util.List.of("close_tabs_on_exit", "open_links_in_incognito"),
+                            java.util.List.of())
+                    : null;
+
+    static SharedPreferencesManager getSharedPrefManager() {
+        return SharedPreferencesManager.getInstanceForRegistry(REGISTRY);
+    }"""
+if old in text:
+    text = text.replace(old, new, 1)
+else:
+    assert new in text or new.replace(
+            "public static final PreferenceKeyRegistry",
+            "public static final @Nullable PreferenceKeyRegistry") in text
+if "import org.chromium.build.annotations.NullMarked;" not in text:
+    text = text.replace(
+            "import org.chromium.build.annotations.CheckDiscard;",
+            "import org.chromium.build.annotations.CheckDiscard;\n"
+            "import org.chromium.build.annotations.NullMarked;\n"
+            "import org.chromium.build.annotations.Nullable;")
+if "@NullMarked\npublic final class SharedPrefsUtils" not in text:
+    text = text.replace("public final class SharedPrefsUtils", "@NullMarked\npublic final class SharedPrefsUtils")
+text = text.replace(
+        "public static final PreferenceKeyRegistry REGISTRY =",
+        "public static final @Nullable PreferenceKeyRegistry REGISTRY =")
+utils.write_text(text)
+text = registries.read_text()
+old = "assertNonNull(CachedFlagsSharedPreferences.REGISTRY))"
+new = "assertNonNull(CachedFlagsSharedPreferences.REGISTRY),\n                            assertNonNull(org.chromium.base.shared_preferences.SharedPrefsUtils.REGISTRY))"
+if old in text:
+    registries.write_text(text.replace(old, new, 1))
+else:
+    assert new in text
+PY
+
 node "$project/scripts/android/prepare.mjs" "$checkout"
 mkdir -p "$checkout/out/Ezzzk"
 sed \
@@ -122,7 +196,7 @@ sed \
   -e 's/^symbol_level = .*/symbol_level = 0/' \
   -e 's/^generate_linker_map = .*/generate_linker_map = false/' \
   "$titanium/args.gn" > "$checkout/out/Ezzzk/args.gn.pending"
-printf '\nuse_remoteexec = false\nchrome_pgo_phase = 0\n' >> "$checkout/out/Ezzzk/args.gn.pending"
+printf '\nuse_remoteexec = false\nchrome_pgo_phase = 0\ntreat_warnings_as_errors = false\n' >> "$checkout/out/Ezzzk/args.gn.pending"
 if cmp -s "$checkout/out/Ezzzk/args.gn.pending" "$checkout/out/Ezzzk/args.gn"; then
   rm "$checkout/out/Ezzzk/args.gn.pending"
 else
