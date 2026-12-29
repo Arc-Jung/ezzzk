@@ -108,9 +108,10 @@ Windows로 옮길 경우 브랜치를 x86-64 WSL 2의 Linux 파일시스템에 �
 2. Pixel Fold와 Pixel 9 Pro XL AVD에서 720p 1,800초, Fold AVD에서 1080p 600초 재생을 확인한다. JSON 결과에서 `passed: true`, 영상 크기, 채팅 오버레이, 채팅 갱신과 프레임 드롭을 확인한다.
 3. 검증을 통과하면 스크린샷을 추가하고 PR을 한 건 생성한다. 단계 전환이나 실패·복구가 있을 때 이 문서의 **현재 상태**를 최신 시각과 검증 결과로 갱신한다.
 
-## 최근 검증 · 2026-12-29 17:49 KST
+## 최근 검증 · 2026-12-29 18:01 KST
 
 - Fold와 Pixel 9 Pro XL AVD의 720p 30분 테스트는 통과했다. 1080p 10분 결과는 `etc/tmp/android-apk/playback-emulator-5570-1798533119660.json`이다.
 - Fold AVD는 61회 모두 1920×1080, 영상 중단 0회, 오류 0회, 채팅 갱신 50회였다. 36,000프레임 중 671개(1.86%)가 드롭됐다.
 - SwiftShader 실행은 74% 프레임 드롭을 보였다. `auto-no-window`는 약 1.9%였다. 첫 검증 실패는 시작 첫 10초의 로딩 지연을 재생 중단으로 오판한 것이었다. 검증기에 품질 선택과 안정화 구간을 추가한 뒤 통과했다.
 - 1080p Fold와 720p 두 AVD 화면을 `screenshots/android-apk/`에 저장했다. 변경은 PR [#95](https://github.com/Arc-Jung/ezzzk/pull/95)에 제출했다.
+- PR #95 첫 CI는 타입 검사와 린트를 통과했지만 `scripts/android/verify-apk.mjs` 포맷 검사에서 실패했다. Prettier로 고친 뒤 로컬 `yarn format:check`가 통과했다. 수정 커밋을 푸시하면 CI가 다시 실행된다.

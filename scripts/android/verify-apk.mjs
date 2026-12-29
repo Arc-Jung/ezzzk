@@ -62,9 +62,9 @@ async function startPlayback(page, timeout) {
   while (performance.now() < deadline) {
     const ready = await within(
       page.evaluate(() => {
-        const video = Array.from(
-          document.querySelectorAll('#live_player_layout video'),
-        ).find((item) => item.videoWidth > 0 && !item.paused && item.readyState >= 2);
+        const video = Array.from(document.querySelectorAll('#live_player_layout video')).find(
+          (item) => item.videoWidth > 0 && !item.paused && item.readyState >= 2,
+        );
         if (!video || document.hidden) return false;
         const state = { video, chat: null, interruptions: 0 };
         window.__ezzzkPreviewPlayback = state;
@@ -285,9 +285,7 @@ try {
       const settingsButton = page.locator('#cm-settings-button');
       const openExtensionSettings = () => settingsButton.evaluate((button) => button.click());
       const qualityEnabled = page.getByRole('switch', { name: /화질 자동 적용/ });
-      const qualitySelect = page.locator(
-        '#cm-settings-panel select[aria-label="목표 화질"]',
-      );
+      const qualitySelect = page.locator('#cm-settings-panel select[aria-label="목표 화질"]');
       await openExtensionSettings();
       await qualityEnabled.waitFor({ state: 'visible', timeout: 15000 });
       if ((await qualityEnabled.getAttribute('aria-checked')) !== 'true') {
@@ -423,7 +421,8 @@ try {
         sample.videoError ||
         !sample.overlayVisible ||
         sample.interruptions > 0
-      ) return false;
+      )
+        return false;
       if (index === 0) return true;
       const previous = all[index - 1];
       const gap = sample.elapsed - previous.elapsed;
