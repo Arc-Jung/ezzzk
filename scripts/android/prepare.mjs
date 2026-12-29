@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const version = '159.0.8154.112';
+const homepageUrl = 'https://chzzk.naver.com/lives';
 const publicKey =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0097YCf2gago7GtnHxeAoEf0h+m1IzuhJkr4k3rJPpBBUl3/DO1t8vGNnS83eNXcxhvJTWA/CbMMsAS70/PGXRoY1yy/KuZEYS4BvWUS8cFSq4o7WRp+IoIh8g4PytM6La+UBjCz9LWa6ujZAw/yhDIkrMOurFMSXqrfuQNdXR86I128UYt0ZvjIKJMhUWST7c7+PBPojIDbdyaypGMqEIjFMZhKcfEI3aLprKaOxQckrkAAOHXD76ESGRTaBL8016YSD+14nWYg0wkedIF+gn/d7JG1j7FClxbbJ1TpQMUpQ0M355T+aN2l7iIbVc2mNabQe7Bhszh1bfE2bfTPAwIDAQAB';
 const source = process.argv[2];
@@ -34,6 +35,16 @@ async function replace(file, before, after) {
   if (text.split(before).length !== 2) throw new Error(`Chromium source changed: ${file}`);
   changes.set(file, text.replace(before, after));
 }
+async function replaceSection(file, start, end, replacement) {
+  const text = changes.get(file) ?? (await readFile(join(checkout, file), 'utf8'));
+  const startIndex = text.indexOf(start);
+  const endIndex = text.indexOf(end, startIndex + start.length);
+  if (startIndex < 0 || endIndex < 0 || text.indexOf(start, startIndex + 1) >= 0) {
+    throw new Error(`Chromium source changed: ${file}`);
+  }
+  if (text.slice(startIndex, endIndex) === replacement) return;
+  changes.set(file, text.slice(0, startIndex) + replacement + text.slice(endIndex));
+}
 
 const dist = join(root, 'dist');
 const manifest = JSON.parse(await readFile(join(dist, 'manifest.json'), 'utf8'));
@@ -57,7 +68,7 @@ if (
 }
 manifest.key = publicKey;
 manifest.content_scripts.push({
-  matches: ['https://chzzk.naver.com/*'],
+  matches: ['https://chzzk.naver.com/*', 'https://m.chzzk.naver.com/*'],
   js: ['chzzk-start.js'],
   run_at: 'document_idle',
 });
@@ -127,22 +138,68 @@ for (const [anchor, addition] of [
 }
 await replace(
   activity,
-  '            url = urlConstantResolver.getNtpUrl();\n',
-  `            if (incognito) {
-                url = urlConstantResolver.getNtpUrl();
-            } else {
-                SharedPreferences ezzzkPrefs = getSharedPreferences("ezzzk", Context.MODE_PRIVATE);
-                if (!ezzzkPrefs.getBoolean("desktop_site_seeded", false)) {
-                    for (String host : new String[] {"chzzk.naver.com", "m.chzzk.naver.com"}) {
+  '        UrlConstantResolver urlConstantResolver = UrlConstantResolverFactory.getForProfile(profile);\n',
+  `        UrlConstantResolver urlConstantResolver = UrlConstantResolverFactory.getForProfile(profile);
+        if (!incognito) {
+            SharedPreferences ezzzkPrefs = getSharedPreferences("ezzzk", Context.MODE_PRIVATE);
+            SharedPreferences.Editor seedEditor = ezzzkPrefs.edit();
+            for (String host : new String[] {"chzzk.naver.com", "m.chzzk.naver.com"}) {
+                String seededKey = "desktop_site_seeded_" + host;
+                if (!ezzzkPrefs.getBoolean(seededKey, false)) {
+                    boolean alreadySeededLegacyHost =
+                            host.equals("chzzk.naver.com")
+                                    && ezzzkPrefs.getBoolean("desktop_site_seeded", false);
+                    if (!alreadySeededLegacyHost) {
                         GURL chzzk = new GURL("https://" + host + "/");
                         WebsitePreferenceBridge.setContentSettingDefaultScope(
                                 profile, ContentSettingsType.REQUEST_DESKTOP_SITE,
                                 chzzk, chzzk, ContentSetting.ALLOW);
                     }
-                    ezzzkPrefs.edit().putBoolean("desktop_site_seeded", true).apply();
+                    seedEditor.putBoolean(seededKey, true);
                 }
-                url = "https://chzzk.naver.com/?ezzzk-start=1";
             }
+            seedEditor.putBoolean("desktop_site_seeded", true).apply();
+        }
+`,
+);
+await replace(
+  activity,
+  '        super.onStartWithNative();\n\n        if (ChromeFeatureList.isEnabled(ChromeFeatureList.GLIC_BACKGROUND_ACTUATION)) {\n',
+  `        super.onStartWithNative();
+
+        if (!isIncognitoWindow()) {
+            HomepageManager.getInstance().setHomepageSelection(false, false, new GURL("${homepageUrl}"));
+        }
+
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.GLIC_BACKGROUND_ACTUATION)) {
+`,
+);
+await replace(
+  activity,
+  `        HomepageManager homepageManager = HomepageManager.getInstance();
+        if (!incognito) {
+            homepageManager.setHomepageSelection(false, false, new GURL("${homepageUrl}"));
+        }
+        GURL homepageGurl = homepageManager.getHomepageGurlForZeroTabs(incognito);
+`,
+  '        GURL homepageGurl = HomepageManager.getInstance().getHomepageGurlForZeroTabs(incognito);\n',
+);
+await replaceSection(
+  activity,
+  '        // Migrate legacy NTP URLs (chrome://newtab) to the newer format\n',
+  '        getTabCreator(incognito).launchUrl(url, TabLaunchType.FROM_STARTUP);\n',
+  `        // Migrate legacy NTP URLs (chrome://newtab) to the newer format
+        // (chrome-native://newtab).
+        if (homepageGurl.isEmpty() || UrlUtilities.isNtpUrl(homepageGurl)) {
+            url = incognito
+                    ? urlConstantResolver.getNtpUrl()
+                    : "${homepageUrl}?ezzzk-start=1";
+        } else {
+            url = homepageGurl.getSpec();
+            if (!incognito && "${homepageUrl}".equals(url)) {
+                url += "?ezzzk-start=1";
+            }
+        }
 `,
 );
 await replace(
@@ -173,6 +230,33 @@ if (titanium) {
   );
 }
 const logo = await readFile(join(root, 'public/icons/logo.svg'), 'utf8');
+for (const file of [
+  'chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml',
+  'chrome/browser/ui/android/toolbar/java/res/layout/toolbar_tablet.xml',
+]) {
+  const text = changes.get(file) ?? (await readFile(join(checkout, file), 'utf8'));
+  const start = text.indexOf('<org.chromium.chrome.browser.toolbar.home_button.HomeButton');
+  const end = text.indexOf('/>', start);
+  if (
+    start < 0 ||
+    end < 0 ||
+    text.indexOf('<org.chromium.chrome.browser.toolbar.home_button.HomeButton', start + 1) >= 0
+  ) {
+    throw new Error(`Chromium source changed: ${file}`);
+  }
+  const button = text.slice(start, end);
+  const icon = '@drawable/ezzzk_home_icon';
+  if (
+    !button.includes(`android:src="${icon}"`) &&
+    !button.includes('android:src="@drawable/ic_home_24dp"')
+  ) {
+    throw new Error(`Chromium home icon changed: ${file}`);
+  }
+  const updatedButton = button
+    .replace('android:src="@drawable/ic_home_24dp"', `android:src="${icon}"`)
+    .replace(/\s*app:tint="@color\/default_icon_color_tint_list"/, '');
+  changes.set(file, text.slice(0, start) + updatedButton + text.slice(end));
+}
 const browser = await chromium.launch({ channel: 'chromium' });
 try {
   const page = await browser.newPage();
@@ -186,13 +270,16 @@ try {
     for (const [name, size, art] of [
       ['app_icon', 48, 48],
       ['layered_app_icon', 108, 62],
+      ['ezzzk_home_icon', 24, 24],
     ]) {
       await page.setViewportSize({ width: size * scale, height: size * scale });
       await page.setContent(
         `<style>body{margin:0;display:grid;place-items:center;height:100vh}svg{width:${art * scale}px;height:${art * scale}px}</style>${logo}`,
       );
       changes.set(
-        `${android}/${iconResources}/mipmap-${density}/${name}.png`,
+        name === 'ezzzk_home_icon'
+          ? `chrome/browser/ui/android/toolbar/java/res/drawable-${density}/${name}.png`
+          : `${android}/${iconResources}/mipmap-${density}/${name}.png`,
         await page.screenshot({ omitBackground: true }),
       );
     }
