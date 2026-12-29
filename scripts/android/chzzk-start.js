@@ -3,7 +3,7 @@
   const isStartPage =
     window.top === window &&
     url.origin === 'https://chzzk.naver.com' &&
-    url.pathname === '/' &&
+    (url.pathname === '/' || url.pathname === '/lives') &&
     url.searchParams.get('ezzzk-start') === '1';
   if (!isStartPage) return;
 
